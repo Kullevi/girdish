@@ -140,6 +140,60 @@ class Pick(unittest.TestCase):
         self.assertIn("no machine has room", result["reason"])
 
 
+class WatchOnly(unittest.TestCase):
+    """This computer and watch-only machines are shown but never picked for work."""
+
+    def setUp(self):
+        configured = {"machines": [{"name": "me", "local": True}, {"name": "watched", "address": "w",
+                                   "watch_only": True}, {"name": "spare", "address": "s"}],
+                      "limits": LIMITS}
+        original = girdish.load_config
+        girdish.load_config = lambda: configured
+        self.addCleanup(setattr, girdish, "load_config", original)
+
+    def test_never_picked(self):
+        status = {"machines": [{**machine("me", 16, 0, 32), "local": True},
+                               {**machine("watched", 16, 0, 32), "watch_only": True},
+                               machine("spare", 2, 0.5, 2)]}
+        self.assertEqual(girdish.pick(status)["machine"], "spare")
+        alone = girdish.pick({"machines": status["machines"][:2]})
+        self.assertIsNone(alone["machine"])
+        self.assertIn("no spare machine to hand out", alone["reason"])
+
+    def test_this_computer_is_probed_without_ssh(self):
+        m = girdish.probe({"name": "me", "local": True})
+        self.assertTrue(m["online"], m.get("error"))
+        self.assertTrue(m["local"])
+        self.assertGreater(m["cores"], 0)
+
+
+class AddCommand(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.folder = tempfile.TemporaryDirectory()
+        self.saved_path = girdish.CONFIG_PATH
+        girdish.CONFIG_PATH = Path(self.folder.name) / "girdish.json"
+
+    def tearDown(self):
+        girdish.CONFIG_PATH = self.saved_path
+        self.folder.cleanup()
+
+    def run_add(self, *argv):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return girdish.main(["add", *argv])
+
+    def test_local_needs_no_address(self):
+        self.assertEqual(self.run_add("me", "--local"), 0)
+        self.assertEqual(girdish.load_config()["machines"], [{"name": "me", "local": True}])
+
+    def test_address_or_local_not_both(self):
+        self.assertEqual(self.run_add("me"), 1)
+        self.assertEqual(self.run_add("me", "host", "--local"), 1)
+        self.assertEqual(self.run_add("me", "--local", "--port", "22"), 1)
+        self.assertEqual(girdish.load_config()["machines"], [])
+
+
 FAMILY = "windows" if sys.platform == "win32" else "unix"
 
 
