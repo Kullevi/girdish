@@ -221,13 +221,16 @@ function machineCard(m, i, limits, at) {
     <div class="section"><h3>Agents<span>${agents}</span></h3>${agentChips(m)}${notes(n)}</div>`);
 }
 
-// Total estimated draw and cost of the machines that are up, if `girdish power` is set up.
-function powerTotal(up) {
+// Total estimated draw and cost of the machines that are up, if `girdish power` is set up,
+// and the price per kWh when it is fetched (it changes from day to day).
+function powerTotal(up, electricity) {
   const est = up.filter(m => m.power_w_est != null);
   if (!est.length) return '';
   const priced = est.filter(m => m.cost_per_month_est != null);
-  const cost = priced.length ? ` · ≈${money(priced.reduce((s, m) => s + m.cost_per_month_est, 0))} ${esc(priced[0].currency)}/month` : '';
-  return ` · ≈${fmt(est.reduce((s, m) => s + m.power_w_est, 0))} W${cost}`;
+  const cur = priced.length ? esc(priced[0].currency) : '';
+  const cost = priced.length ? ` · ≈${money(priced.reduce((s, m) => s + m.cost_per_month_est, 0))} ${cur}/month` : '';
+  const price = priced.length && electricity?.price_source === 'fetched' ? ` at ${fmt(electricity.price_now, 2)} ${cur}/kWh today` : '';
+  return ` · ≈${fmt(est.reduce((s, m) => s + m.power_w_est, 0))} W${cost}${price}`;
 }
 
 function summary(status) {
@@ -244,7 +247,7 @@ function summary(status) {
     <div class="kpi"><div class="label">Unused RAM</div><div class="value num">${fmt(unused)}<small>of ${fmt(ram)} GB</small></div><div class="bar"><i style="width:${ram ? 100 - unusedPct : 0}%;background:${tone(100 - unusedPct)}"></i></div><div class="sub num">${fmt(unusedPct)} % free</div></div>
     <div class="kpi"><div class="label">CPU in use</div><div class="value num">${fmt(cpuPct)} %<small>of ${cores} threads</small></div><div class="bar"><i style="width:${cpuPct}%;background:${tone(cpuPct)}"></i></div><div class="sub num">${fmt(busy, 1)} threads busy</div></div>
     <div class="kpi"><div class="label">Agents working</div><div class="value num">${claude + codex}</div><div class="sub">${mix}</div></div>
-    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub num">${ms.filter(m => m.has_room).length} with room${powerTotal(up)}</div></div>`;
+    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub num">${ms.filter(m => m.has_room).length} with room${powerTotal(up, status.electricity)}</div></div>`;
   const room = ms.map((m, i) => [m, i]).filter(([m]) => m.has_room);
   $('room').innerHTML = !ms.length ? '<div class="empty">No machines yet. Add one with <code>girdish add NAME ADDRESS</code>.</div>'
     : room.length ? room.map(([m, i]) => `<span class="chip"><span class="dot green"></span><span class="name">${esc(label(m, i))}</span><span class="meta">${fmt(m.free_cores)} cores · ${fmt(m.mem_available_gb, 1)} GB</span></span>`).join('')

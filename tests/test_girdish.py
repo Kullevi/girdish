@@ -207,6 +207,75 @@ class PowerCommand(unittest.TestCase):
         self.assertNotIn("power", girdish.load_config()["machines"][0])
         self.assertNotIn("electricity", girdish.load_config())
 
+    def test_sets_and_removes_a_price_api(self):
+        url = "https://example.com/prices/{date:%Y/%m-%d}_SE3.json"
+        self.assertEqual(self.run_power("--price-url", url, "--price-field", "SEK_per_kWh",
+                                        "--price-factor", "1.25", "--price-extra", "0.9"), 0)
+        self.assertEqual(girdish.load_config()["electricity"], {
+            "price_url": url, "price_field": "SEK_per_kWh", "price_factor": 1.25, "price_extra": 0.9})
+        self.assertEqual(self.run_power("--price-url", ""), 0)
+        self.assertNotIn("price_url", girdish.load_config()["electricity"])
+
+    def test_refuses_an_unusable_price_api(self):
+        self.assertEqual(self.run_power("--price-url", "file:///etc/passwd"), 1)
+        self.assertEqual(self.run_power("--price-url", "https://example.com/{area}.json"), 1)
+        self.assertEqual(self.run_power("--price-url", "https://example.com/x", "--price-factor", "-1"), 1)
+        self.assertNotIn("electricity", girdish.load_config())
+
+
+class PriceFetch(unittest.TestCase):
+    """A fetched price turns into what the user pays, is kept for the day, and falls back."""
+
+    def setUp(self):
+        import tempfile
+        self.folder = Path(tempfile.mkdtemp())
+        self.saved = girdish.PRICE_CACHE_PATH
+        girdish.PRICE_CACHE_PATH = self.folder / ".girdish-price.json"
+
+    def tearDown(self):
+        import shutil
+        girdish.PRICE_CACHE_PATH = self.saved
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def answer(self, data) -> str:
+        """A file:// URL with {date:...} in it, for today's file holding data."""
+        import datetime, json
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        (self.folder / f"{today}.json").write_text(json.dumps(data))
+        return self.folder.as_uri() + "/{date:%Y-%m-%d}.json"
+
+    def test_a_day_of_prices_is_averaged_then_taxed(self):
+        url = self.answer([{"SEK_per_kWh": 1.0}, {"SEK_per_kWh": 2.0}])
+        now = girdish.electricity_now({"price_url": url, "price_field": "SEK_per_kWh",
+                                       "price_factor": 1.25, "price_extra": 0.5, "price_per_kwh": 9})
+        self.assertEqual((now["price_now"], now["price_source"]), (2.375, "fetched"))  # 1.5 * 1.25 + 0.5
+        priced = girdish.add_power(machine("a", 4, 0.0, 4), {"idle_w": 30, "max_w": 90}, now)
+        self.assertEqual(priced["cost_per_day_est"], round(0.72 * 2.375, 2))
+
+    def test_kept_for_the_day(self):
+        url = self.answer({"price": 1.0})
+        settings = {"price_url": url, "price_field": "price"}
+        self.assertEqual(girdish.electricity_now(settings)["price_now"], 1.0)
+        self.answer({"price": 5.0})  # the API changes, but the day's price is already known
+        self.assertEqual(girdish.electricity_now(settings)["price_now"], 1.0)
+
+    def test_falls_back_to_the_fixed_price(self):
+        missing = self.folder.as_uri() + "/nothing-{date:%Y}.json"
+        now = girdish.electricity_now({"price_url": missing, "price_per_kwh": 2.0})
+        self.assertEqual((now["price_now"], now["price_source"]), (2.0, "fixed"))
+        self.assertIn("could not fetch", now["price_error"])
+        unpriced = girdish.electricity_now({"price_url": self.answer({"other": 1}), "price_field": "price"})
+        self.assertNotIn("price_now", unpriced)
+        self.assertNotIn("cost_per_day_est", girdish.add_power(machine("a", 4, 0.0, 4),
+                                                               {"idle_w": 30, "max_w": 90}, unpriced))
+
+    def test_reads_numbers_and_refuses_gaps(self):
+        self.assertEqual(girdish.read_price(1.5, None), 1.5)
+        self.assertEqual(girdish.read_price({"p": "2.5"}, "p"), 2.5)
+        self.assertIsNone(girdish.read_price([{"p": 1}, {"p": None}], "p"))
+        self.assertIsNone(girdish.read_price([], "p"))
+        self.assertIsNone(girdish.read_price({"p": True}, "p"))
+
 
 FAMILY = "windows" if sys.platform == "win32" else "unix"
 

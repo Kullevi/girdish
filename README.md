@@ -328,6 +328,24 @@ an old desktop 25 to 60 W and 80 to 200 W. The estimate is a straight line
 between the two by the machine's load, not a meter reading, so tell the user
 it is approximate. `girdish power NAME --off` stops it for a machine.
 
+If the user pays an hourly or daily spot price and a free JSON API publishes it,
+Girdish can fetch the price once a day instead. `{date:...}` in the URL takes
+today's date (Python's `strftime` codes), `--price-field` names the price in the
+answer (a list, such as a day of hourly prices, is averaged), and
+`--price-factor` and `--price-extra` turn the bare market price into what the
+user pays per kWh: the factor first (such as 1.25 for 25 % VAT), then the extra
+(energy tax, grid fee and the supplier's margin per kWh, from their bill). In
+Sweden, for example, [elprisetjustnu.se](https://www.elprisetjustnu.se/elpris-api)
+publishes each price area's prices (SE1 to SE4) without a key:
+
+```
+girdish power --price-url "https://www.elprisetjustnu.se/api/v1/prices/{date:%Y/%m-%d}_SE3.json" --price-field SEK_per_kWh
+girdish power --price-factor 1.25 --price-extra 0.90 --currency SEK
+```
+
+The fixed `--price-per-kwh` stays as the fallback when the API does not answer.
+`--price-url ""` goes back to the fixed price.
+
 ### 5. Prepare the machines for the user's work (Agent)
 
 Ask the user what kind of work they do, and install what it needs on each
@@ -540,7 +558,7 @@ improvements to the same request.
 | `add NAME ADDRESS [--user U] [--key PATH] [--port P]` | Add or update a machine and check that it answers. |
 | `remove NAME` | Remove a machine. |
 | `limits [--max-load-per-core X] [--min-free-mem-gb Y] [--min-free-disk-gb Z]` | When a machine counts as having room. Default: load per core below 0.75, at least 1 GB free memory and 2 GB free disk. |
-| `power [NAME --idle-w W --max-w W \| NAME --off] [--price-per-kwh P] [--currency C]` | Optional: what a machine draws idle and at full load, and the electricity price, for an estimated draw and running cost in `status` and on the dashboard. With no options, shows the settings. |
+| `power [NAME --idle-w W --max-w W \| NAME --off] [--price-per-kwh P] [--currency C] [--price-url URL --price-field F --price-factor X --price-extra E]` | Optional: what a machine draws idle and at full load, and the electricity price (fixed, or fetched daily from a price API), for an estimated draw and running cost in `status` and on the dashboard. With no options, shows the settings. |
 | `dashboard [--port P] [--no-browser]` | The dashboard on `http://127.0.0.1:8765/`. |
 
 On Windows spare machines, "load" is the current CPU use expressed as busy
@@ -574,7 +592,9 @@ and 15 minutes), `load_per_core`, `free_cores`, `mem_total_gb`,
 `temp_c`, `uptime_hours`, `agent_sessions` (`claude`, `codex`) and `has_room`.
 A machine set up with `girdish power` also has `power_w_est`, and with a price
 `cost_per_day_est`, `cost_per_month_est` (30 days at the current draw) and
-`currency`; `status` then also gives the `electricity` settings. Offline
+`currency`; `status` then also gives the `electricity` settings with
+`price_now` and `price_source` (`fetched` or `fixed`), and `price_error` when a
+price API did not answer. Offline
 machines get no estimate. Answers are at most 10 seconds old; a poll takes a
 second or two, plus up to five seconds for each machine that does not answer.
 

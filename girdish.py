@@ -12,7 +12,9 @@ import argparse
 import base64
 import concurrent.futures
 import contextlib
+import datetime
 import json
+import math
 import os
 import shlex
 import shutil
@@ -32,6 +34,7 @@ CONFIG_PATH = Path(os.environ.get("GIRDISH_CONFIG", HERE / "girdish.json"))
 CACHE_PATH = CONFIG_PATH.with_name(".girdish-cache.json")
 LOCK_PATH = CONFIG_PATH.with_name(".girdish-poll.lock")
 PORT_PATH = CONFIG_PATH.with_name(".girdish-port")
+PRICE_CACHE_PATH = CONFIG_PATH.with_name(".girdish-price.json")
 # Tried in order when --port is not given. Windows (Hyper-V, WSL) can silently
 # reserve a whole block of ports after a reboot, so the fallbacks lie far apart.
 DASHBOARD_PORTS = (8765, 8766, 18765, 28765, 38765)
@@ -40,6 +43,11 @@ SSH_CONNECT_TIMEOUT = 5
 PROBE_TIMEOUT = 30
 # A poll can try two probes on a machine of unknown system.
 POLL_LOCK_STALE = 2 * PROBE_TIMEOUT + 10
+# A fetched electricity price is kept this long for the same URL, and a failed fetch is
+# not tried again for PRICE_RETRY_SECONDS, so a poll never waits on a slow price API twice.
+PRICE_FRESH_SECONDS = 6 * 3600
+PRICE_RETRY_SECONDS = 600
+PRICE_TIMEOUT = 5
 
 
 def run_quiet(command: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -342,11 +350,108 @@ def add_power(machine: dict, power: dict | None, electricity: dict | None) -> di
     busy = min(1.0, max(0.0, machine["load_per_core"]))
     watts = power["idle_w"] + (power["max_w"] - power["idle_w"]) * busy
     estimate = {"power_w_est": round(watts, 1)}
-    if electricity and electricity.get("price_per_kwh") is not None:
-        per_day = watts * 24 / 1000 * electricity["price_per_kwh"]
+    price = None if not electricity else electricity.get("price_now", electricity.get("price_per_kwh"))
+    if price is not None:
+        per_day = watts * 24 / 1000 * price
         estimate.update({"cost_per_day_est": round(per_day, 2), "cost_per_month_est": round(per_day * 30, 2),
                          "currency": electricity.get("currency") or ""})
     return {**machine, **estimate}
+
+
+def price_url_now(template: str, now: float | None = None) -> str:
+    """The price URL for today: {date:%Y-%m-%d} and other {date:...} fields take the local date."""
+    return template.format(date=datetime.datetime.fromtimestamp(time.time() if now is None else now))
+
+
+def read_price(answer, field: str | None) -> float | None:
+    """The price in a price API's answer: a number, an object's field, or that field averaged
+    over a list (a day of hourly or 15-minute prices gives the day's average, which suits a
+    monthly cost better than the price of the moment). None when any value is missing."""
+    def value(item):
+        if isinstance(item, dict):
+            item = item.get(field) if field else None
+        if isinstance(item, bool) or not isinstance(item, (int, float, str)):
+            return None
+        try:
+            number = float(item)
+        except ValueError:
+            return None
+        return number if math.isfinite(number) else None
+    values = [value(item) for item in (answer if isinstance(answer, list) else [answer])]
+    if not values or None in values:
+        return None
+    return sum(values) / len(values)
+
+
+def price_record_usable(record, url: str) -> bool:
+    """Whether a kept fetch of url still holds: an answer for PRICE_FRESH_SECONDS, a
+    failure for PRICE_RETRY_SECONDS."""
+    if not isinstance(record, dict) or record.get("url") != url:
+        return False
+    age = time.time() - record.get("at", 0)
+    keep = PRICE_RETRY_SECONDS if "error" in record else PRICE_FRESH_SECONDS if "answer" in record else 0
+    return 0 <= age < keep
+
+
+def tls_context():
+    """Python from python.org on macOS has no root certificates until its "Install
+    Certificates" script is run; then use the ones macOS itself keeps, still verified."""
+    import ssl
+    context = ssl.create_default_context()
+    if not context.cert_store_stats()["x509_ca"] and os.path.exists("/etc/ssl/cert.pem"):
+        context.load_verify_locations("/etc/ssl/cert.pem")
+    return context
+
+
+def fetch_price(electricity: dict) -> tuple[float | None, str | None]:
+    """Today's price per kWh from electricity["price_url"], times price_factor plus
+    price_extra (such as VAT, then tax and grid fees per kWh), as (price, None), or
+    (None, error). Kept in PRICE_CACHE_PATH, so the API is asked about once per day."""
+    import http.client
+    import urllib.request
+    try:
+        url = price_url_now(electricity["price_url"])
+    except (KeyError, IndexError, ValueError) as e:
+        return None, f"price_url is not a valid template: {e}"
+    record = None
+    with contextlib.suppress(OSError, ValueError):
+        record = json.loads(PRICE_CACHE_PATH.read_text(encoding="utf-8"))
+    if not price_record_usable(record, url):
+        try:
+            headers = {"User-Agent": "girdish", "Accept": "application/json"}
+            request = urllib.request.Request(url, headers=headers)
+            context = tls_context() if url.startswith("https://") else None
+            with urllib.request.urlopen(request, timeout=PRICE_TIMEOUT, context=context) as response:
+                record = {"url": url, "at": time.time(), "answer": json.loads(response.read(1_000_000))}
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            record = {"url": url, "at": time.time(), "error": f"could not fetch the price: {e}"}
+        with contextlib.suppress(OSError):
+            write_atomic(PRICE_CACHE_PATH, json.dumps(record))
+    if "error" in record:
+        return None, record["error"]
+    raw = read_price(record["answer"], electricity.get("price_field"))
+    if raw is None:
+        field = electricity.get("price_field")
+        return None, f"no price in the answer from {url}" + (f" (looked for {field})" if field else "")
+    return raw * electricity.get("price_factor", 1) + electricity.get("price_extra", 0), None
+
+
+def electricity_now(electricity: dict | None) -> dict | None:
+    """The electricity settings plus price_now and where it came from: fetched from
+    price_url when one is set and answers, else the fixed price_per_kwh."""
+    if not electricity:
+        return electricity
+    result, price = dict(electricity), electricity.get("price_per_kwh")
+    source = "fixed"
+    if electricity.get("price_url"):
+        fetched, error = fetch_price(electricity)
+        if fetched is not None:
+            price, source = fetched, "fetched"
+        else:
+            result["price_error"] = error
+    if price is not None:
+        result.update({"price_now": round(price, 4), "price_source": source})
+    return result
 
 
 def collect(fresh: bool = False) -> dict:
@@ -379,7 +484,7 @@ def collect(fresh: bool = False) -> dict:
             save_config(current)
             config = current
         powers = {m["name"]: m.get("power") for m in config["machines"]}
-        electricity = config.get("electricity")
+        electricity = electricity_now(config.get("electricity"))
         status = {
             "polled_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "limits": config["limits"],
@@ -651,12 +756,27 @@ def set_power(args) -> str | None:
     config = load_config()
     if args.price_per_kwh is not None and args.price_per_kwh < 0:
         return "--price-per-kwh can't be negative"
-    if args.price_per_kwh is not None or args.currency is not None:
+    if args.price_factor is not None and not (args.price_factor >= 0 and math.isfinite(args.price_factor)):
+        return "--price-factor can't be negative"
+    if args.price_extra is not None and not math.isfinite(args.price_extra):
+        return "--price-extra must be a number"
+    if args.price_url:
+        if not args.price_url.startswith(("https://", "http://")):
+            return "--price-url must start with https:// or http://"
+        try:
+            price_url_now(args.price_url)
+        except (IndexError, KeyError, ValueError) as e:
+            return f"--price-url: only {{date:...}} fields can be filled in ({e})"
+    settings = {"price_per_kwh": args.price_per_kwh, "currency": args.currency, "price_url": args.price_url,
+                "price_field": args.price_field, "price_factor": args.price_factor,
+                "price_extra": args.price_extra}
+    if any(v is not None for v in settings.values()):
         electricity = config.setdefault("electricity", {})
-        if args.price_per_kwh is not None:
-            electricity["price_per_kwh"] = args.price_per_kwh
-        if args.currency is not None:
-            electricity["currency"] = args.currency
+        for key, value in settings.items():
+            if value == "":  # an empty value removes the setting
+                electricity.pop(key, None)
+            elif value is not None:
+                electricity[key] = value
     draw_given = args.idle_w is not None or args.max_w is not None
     if not args.name:
         if draw_given or args.off:
@@ -716,6 +836,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--off", action="store_true", help="stop estimating this machine")
     p.add_argument("--price-per-kwh", type=float, help="electricity price per kWh, for the cost")
     p.add_argument("--currency", help="written after costs, such as SEK, EUR or USD")
+    p.add_argument("--price-url", help="fetch the price per kWh from this JSON API instead, once a day; "
+                                       "{date:%%Y-%%m-%%d} takes today's date (\"\" removes it)")
+    p.add_argument("--price-field", help="the price's field in the API's answer; a list is averaged")
+    p.add_argument("--price-factor", type=float,
+                   help="multiply the fetched price by this, such as 1.25 for VAT")
+    p.add_argument("--price-extra", type=float,
+                   help="then add this per kWh, such as energy tax and grid fees")
 
     p = sub.add_parser("dashboard", help="open the dashboard in the browser")
     p.add_argument("--port", type=int,
