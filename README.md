@@ -311,6 +311,23 @@ girdish add NAME USER@ADDRESS
 that the machine answers and works out which system it runs. Then run
 `girdish status --fresh` and confirm every machine is online.
 
+**Running cost (optional, ask the user).** Girdish can estimate what each
+machine draws and costs to keep running, shown on its dashboard card. Ask the
+user whether they want it. If so, set what the machine draws idle and at full
+load, and the price they pay for electricity:
+
+```
+girdish power NAME --idle-w 30 --max-w 90
+girdish power --price-per-kwh 2.0 --currency SEK
+```
+
+The best watts come from a plug-in power meter; otherwise use the power
+supply's label, the maker's spec sheet or typical values: a mini PC draws about
+6 to 15 W idle and 30 to 65 W at full load, a laptop 5 to 15 W and 30 to 60 W,
+an old desktop 25 to 60 W and 80 to 200 W. The estimate is a straight line
+between the two by the machine's load, not a meter reading, so tell the user
+it is approximate. `girdish power NAME --off` stops it for a machine.
+
 ### 5. Prepare the machines for the user's work (Agent)
 
 Ask the user what kind of work they do, and install what it needs on each
@@ -523,6 +540,7 @@ improvements to the same request.
 | `add NAME ADDRESS [--user U] [--key PATH] [--port P]` | Add or update a machine and check that it answers. |
 | `remove NAME` | Remove a machine. |
 | `limits [--max-load-per-core X] [--min-free-mem-gb Y] [--min-free-disk-gb Z]` | When a machine counts as having room. Default: load per core below 0.75, at least 1 GB free memory and 2 GB free disk. |
+| `power [NAME --idle-w W --max-w W \| NAME --off] [--price-per-kwh P] [--currency C]` | Optional: what a machine draws idle and at full load, and the electricity price, for an estimated draw and running cost in `status` and on the dashboard. With no options, shows the settings. |
 | `dashboard [--port P] [--no-browser]` | The dashboard on `http://127.0.0.1:8765/`. |
 
 On Windows spare machines, "load" is the current CPU use expressed as busy
@@ -554,8 +572,11 @@ an `about` line saying who made Girdish.
 and 15 minutes), `load_per_core`, `free_cores`, `mem_total_gb`,
 `mem_available_gb`, `disk_total_gb`, `disk_free_gb` (for the home folder),
 `temp_c`, `uptime_hours`, `agent_sessions` (`claude`, `codex`) and `has_room`.
-Answers are at most 10 seconds old; a poll takes a second or two, plus up to
-five seconds for each machine that does not answer.
+A machine set up with `girdish power` also has `power_w_est`, and with a price
+`cost_per_day_est`, `cost_per_month_est` (30 days at the current draw) and
+`currency`; `status` then also gives the `electricity` settings. Offline
+machines get no estimate. Answers are at most 10 seconds old; a poll takes a
+second or two, plus up to five seconds for each machine that does not answer.
 
 ## Troubleshooting
 

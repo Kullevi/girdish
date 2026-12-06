@@ -139,6 +139,7 @@ const clock = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit'
 const tone = v => v >= 90 ? 'var(--red)' : v >= 70 ? 'var(--amber)' : 'var(--green)';
 const uptime = h => h == null ? '–' : h >= 48 ? `${fmt(h / 24)} <small>days</small>` : `${fmt(h)} <small>h</small>`;
 const osName = os => ({ Darwin: 'macOS' })[os] || os || '';
+const money = n => fmt(n, n != null && n < 10 ? 1 : 0);
 
 // ?shot=1 is the copy the server draws for the Screenshot button; ?public=1 hides names there.
 const query = new URLSearchParams(location.search);
@@ -204,7 +205,10 @@ function machineCard(m, i, limits, at) {
     fact('Memory free', `${fmt(m.mem_available_gb, 1)} <small>GB</small>`, lowMem ? 'bad' : ''),
     fact('Disk free', `${fmt(m.disk_free_gb, m.disk_free_gb < 10 ? 1 : 0)} <small>of ${fmt(m.disk_total_gb)} GB</small>`, lowDisk ? 'bad' : ''),
     fact('Up', uptime(m.uptime_hours)),
-    fact('Temperature', m.temp_c != null ? `${m.temp_c} <small>°C</small>` : '–', m.temp_c >= 85 ? 'warn' : '')
+    fact('Temperature', m.temp_c != null ? `${m.temp_c} <small>°C</small>` : '–', m.temp_c >= 85 ? 'warn' : ''),
+    // Estimates from `girdish power`, shown only for machines it is set up for.
+    m.power_w_est != null ? fact('Power, est.', `≈${fmt(m.power_w_est)} <small>W</small>`) : '',
+    m.cost_per_month_est != null ? fact('Cost, est.', `≈${money(m.cost_per_month_est)} <small>${esc(m.currency)}/month</small>`) : ''
   ].join('');
   const n = [];
   if (busy) n.push(['CPU is busy', 'warn']);
@@ -215,6 +219,15 @@ function machineCard(m, i, limits, at) {
     ${head(name, hw, pill, clock(at))}
     <div class="top"><div class="gauges">${gauge('CPU', cpuPct, cpuSub)}${gauge('RAM', ramPct, `${fmt(memUsed, 1)}/${fmt(m.mem_total_gb)} GB`)}</div><div class="facts">${facts}</div></div>
     <div class="section"><h3>Agents<span>${agents}</span></h3>${agentChips(m)}${notes(n)}</div>`);
+}
+
+// Total estimated draw and cost of the machines that are up, if `girdish power` is set up.
+function powerTotal(up) {
+  const est = up.filter(m => m.power_w_est != null);
+  if (!est.length) return '';
+  const priced = est.filter(m => m.cost_per_month_est != null);
+  const cost = priced.length ? ` · ≈${money(priced.reduce((s, m) => s + m.cost_per_month_est, 0))} ${esc(priced[0].currency)}/month` : '';
+  return ` · ≈${fmt(est.reduce((s, m) => s + m.power_w_est, 0))} W${cost}`;
 }
 
 function summary(status) {
@@ -231,7 +244,7 @@ function summary(status) {
     <div class="kpi"><div class="label">Unused RAM</div><div class="value num">${fmt(unused)}<small>of ${fmt(ram)} GB</small></div><div class="bar"><i style="width:${ram ? 100 - unusedPct : 0}%;background:${tone(100 - unusedPct)}"></i></div><div class="sub num">${fmt(unusedPct)} % free</div></div>
     <div class="kpi"><div class="label">CPU in use</div><div class="value num">${fmt(cpuPct)} %<small>of ${cores} threads</small></div><div class="bar"><i style="width:${cpuPct}%;background:${tone(cpuPct)}"></i></div><div class="sub num">${fmt(busy, 1)} threads busy</div></div>
     <div class="kpi"><div class="label">Agents working</div><div class="value num">${claude + codex}</div><div class="sub">${mix}</div></div>
-    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub">${ms.filter(m => m.has_room).length} with room</div></div>`;
+    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub num">${ms.filter(m => m.has_room).length} with room${powerTotal(up)}</div></div>`;
   const room = ms.map((m, i) => [m, i]).filter(([m]) => m.has_room);
   $('room').innerHTML = !ms.length ? '<div class="empty">No machines yet. Add one with <code>girdish add NAME ADDRESS</code>.</div>'
     : room.length ? room.map(([m, i]) => `<span class="chip"><span class="dot green"></span><span class="name">${esc(label(m, i))}</span><span class="meta">${fmt(m.free_cores)} cores · ${fmt(m.mem_available_gb, 1)} GB</span></span>`).join('')

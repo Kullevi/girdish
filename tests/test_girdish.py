@@ -140,6 +140,74 @@ class Pick(unittest.TestCase):
         self.assertIn("no machine has room", result["reason"])
 
 
+class Power(unittest.TestCase):
+    """The estimated draw follows the load between the idle and full-load watts."""
+
+    DRAW = {"idle_w": 30, "max_w": 90}
+    PRICE = {"price_per_kwh": 2.0, "currency": "SEK"}
+
+    def test_draw_follows_load_per_core(self):
+        self.assertEqual(girdish.add_power(machine("a", 4, 0.0, 4), self.DRAW, None)["power_w_est"], 30)
+        self.assertEqual(girdish.add_power(machine("a", 4, 2.0, 4), self.DRAW, None)["power_w_est"], 60)
+        # A load above the core count is still full load, not more.
+        self.assertEqual(girdish.add_power(machine("a", 4, 9.0, 4), self.DRAW, None)["power_w_est"], 90)
+
+    def test_cost_needs_a_price(self):
+        without = girdish.add_power(machine("a", 4, 0.0, 4), self.DRAW, None)
+        self.assertNotIn("cost_per_day_est", without)
+        priced = girdish.add_power(machine("a", 4, 0.0, 4), self.DRAW, self.PRICE)
+        # 30 W for 24 h is 0.72 kWh, at 2.0 per kWh.
+        self.assertEqual(priced["cost_per_day_est"], 1.44)
+        self.assertEqual(priced["cost_per_month_est"], 43.2)
+        self.assertEqual(priced["currency"], "SEK")
+
+    def test_no_estimate_without_a_draw_or_while_offline(self):
+        self.assertNotIn("power_w_est", girdish.add_power(machine("a", 4, 0.0, 4), None, self.PRICE))
+        offline = girdish.add_power(machine("off", 4, 0, 4, online=False), self.DRAW, self.PRICE)
+        self.assertNotIn("power_w_est", offline)
+
+
+class PowerCommand(unittest.TestCase):
+    """`girdish power` saves only settings that add up."""
+
+    def setUp(self):
+        import tempfile
+        self.folder = tempfile.TemporaryDirectory()
+        self.saved_path = girdish.CONFIG_PATH
+        girdish.CONFIG_PATH = Path(self.folder.name) / "girdish.json"
+        girdish.save_config({"machines": [{"name": "m", "address": "m"}], "limits": LIMITS})
+
+    def tearDown(self):
+        girdish.CONFIG_PATH = self.saved_path
+        self.folder.cleanup()
+
+    def run_power(self, *argv):
+        import contextlib, io
+        with contextlib.redirect_stdout(io.StringIO()):
+            return girdish.main(["power", *argv])
+
+    def test_sets_draw_and_price(self):
+        self.assertEqual(self.run_power("m", "--idle-w", "30", "--max-w", "90"), 0)
+        self.assertEqual(self.run_power("--price-per-kwh", "2", "--currency", "SEK"), 0)
+        config = girdish.load_config()
+        self.assertEqual(config["machines"][0]["power"], {"idle_w": 30, "max_w": 90})
+        self.assertEqual(config["electricity"], {"price_per_kwh": 2, "currency": "SEK"})
+        # One value can change on its own once both are set.
+        self.assertEqual(self.run_power("m", "--max-w", "120"), 0)
+        self.assertEqual(girdish.load_config()["machines"][0]["power"], {"idle_w": 30, "max_w": 120})
+        self.assertEqual(self.run_power("m", "--off"), 0)
+        self.assertNotIn("power", girdish.load_config()["machines"][0])
+
+    def test_refuses_what_does_not_add_up(self):
+        self.assertEqual(self.run_power("m", "--idle-w", "30"), 1)  # max missing the first time
+        self.assertEqual(self.run_power("m", "--idle-w", "90", "--max-w", "30"), 1)
+        self.assertEqual(self.run_power("nobody", "--idle-w", "1", "--max-w", "2"), 1)
+        self.assertEqual(self.run_power("--idle-w", "1", "--max-w", "2"), 1)  # no machine named
+        self.assertEqual(self.run_power("--price-per-kwh", "-1"), 1)
+        self.assertNotIn("power", girdish.load_config()["machines"][0])
+        self.assertNotIn("electricity", girdish.load_config())
+
+
 FAMILY = "windows" if sys.platform == "win32" else "unix"
 
 

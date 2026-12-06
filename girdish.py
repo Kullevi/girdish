@@ -329,6 +329,26 @@ def add_room(machine: dict, limits: dict) -> dict:
     }
 
 
+def add_power(machine: dict, power: dict | None, electricity: dict | None) -> dict:
+    """Adds an estimated power draw, and with an electricity price the running cost, to an
+    online machine whose draw the user has set with `girdish power`.
+
+    Power cannot be read over SSH without root (and the CPU's own meter leaves out the
+    rest of the machine), so this is an estimate: a straight line from the machine's idle
+    draw to its full-load draw, by its 1-minute load per core. Good enough to see roughly
+    what each machine costs to keep running, not a meter reading."""
+    if not power or not machine.get("online") or machine.get("load_per_core") is None:
+        return machine
+    busy = min(1.0, max(0.0, machine["load_per_core"]))
+    watts = power["idle_w"] + (power["max_w"] - power["idle_w"]) * busy
+    estimate = {"power_w_est": round(watts, 1)}
+    if electricity and electricity.get("price_per_kwh") is not None:
+        per_day = watts * 24 / 1000 * electricity["price_per_kwh"]
+        estimate.update({"cost_per_day_est": round(per_day, 2), "cost_per_month_est": round(per_day * 30, 2),
+                         "currency": electricity.get("currency") or ""})
+    return {**machine, **estimate}
+
+
 def collect(fresh: bool = False) -> dict:
     config = load_config()
     if not fresh:
@@ -358,12 +378,17 @@ def collect(fresh: bool = False) -> dict:
         if changed:
             save_config(current)
             config = current
+        powers = {m["name"]: m.get("power") for m in config["machines"]}
+        electricity = config.get("electricity")
         status = {
             "polled_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "limits": config["limits"],
-            "machines": [{k: v for k, v in add_room(m, config["limits"]).items() if k != "family"}
+            "machines": [{k: v for k, v in add_power(add_room(m, config["limits"]), powers.get(m["name"]),
+                                                     electricity).items() if k != "family"}
                          for m in probed],
         }
+        if electricity:
+            status["electricity"] = electricity
         with contextlib.suppress(OSError):
             write_atomic(CACHE_PATH, json.dumps({"polled_at": time.time(), "config": config,
                                                  "status": status}))
@@ -618,6 +643,43 @@ def serve_dashboard(port: int | None, open_browser: bool) -> None:
         pass
 
 
+# ---------- power ----------
+
+def set_power(args) -> str | None:
+    """Saves `girdish power` settings; returns an error message instead when they don't add up,
+    and then changes nothing."""
+    config = load_config()
+    if args.price_per_kwh is not None and args.price_per_kwh < 0:
+        return "--price-per-kwh can't be negative"
+    if args.price_per_kwh is not None or args.currency is not None:
+        electricity = config.setdefault("electricity", {})
+        if args.price_per_kwh is not None:
+            electricity["price_per_kwh"] = args.price_per_kwh
+        if args.currency is not None:
+            electricity["currency"] = args.currency
+    draw_given = args.idle_w is not None or args.max_w is not None
+    if not args.name:
+        if draw_given or args.off:
+            return "name the machine: girdish power NAME --idle-w W --max-w W"
+    else:
+        machine = next((m for m in config["machines"] if m["name"] == args.name), None)
+        if machine is None:
+            return f"no machine named {args.name}"
+        if args.off:
+            machine.pop("power", None)
+        elif draw_given:
+            current = machine.get("power") or {}
+            idle = args.idle_w if args.idle_w is not None else current.get("idle_w")
+            full = args.max_w if args.max_w is not None else current.get("max_w")
+            if idle is None or full is None:
+                return "give both --idle-w and --max-w the first time"
+            if idle < 0 or full < idle:
+                return "--max-w must be at least --idle-w, and neither below 0"
+            machine["power"] = {"idle_w": idle, "max_w": full}
+    save_config(config)
+    return None
+
+
 # ---------- command line ----------
 
 def main(argv: list[str] | None = None) -> int:
@@ -646,6 +708,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-load-per-core", type=float)
     p.add_argument("--min-free-mem-gb", type=float)
     p.add_argument("--min-free-disk-gb", type=float)
+
+    p = sub.add_parser("power", help="show or set what machines draw and cost to run (an estimate)")
+    p.add_argument("name", nargs="?", help="the machine whose draw to set")
+    p.add_argument("--idle-w", type=float, help="watts the machine draws when idle")
+    p.add_argument("--max-w", type=float, help="watts the machine draws at full CPU load")
+    p.add_argument("--off", action="store_true", help="stop estimating this machine")
+    p.add_argument("--price-per-kwh", type=float, help="electricity price per kWh, for the cost")
+    p.add_argument("--currency", help="written after costs, such as SEK, EUR or USD")
 
     p = sub.add_parser("dashboard", help="open the dashboard in the browser")
     p.add_argument("--port", type=int,
@@ -691,6 +761,14 @@ def main(argv: list[str] | None = None) -> int:
             config["limits"]["min_free_disk_gb"] = args.min_free_disk_gb
         save_config(config)
         out(config["limits"])
+    elif args.command == "power":
+        error = set_power(args)
+        if error:
+            out({"error": error})
+            return 1
+        config = load_config()
+        out({"electricity": config.get("electricity"),
+             "machines": {m["name"]: m.get("power") for m in config["machines"]}})
     elif args.command == "dashboard":
         serve_dashboard(args.port, not args.no_browser)
     return 0
