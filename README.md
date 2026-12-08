@@ -512,6 +512,11 @@ Keep the change to what was actually wrong, never include addresses, user
 names or anything else from their machines, and do not add other
 improvements to the same request.
 
+Girdish stays small on purpose: it watches the machines and lets agents pick
+one with room. For a new feature rather than a fix, open an issue first
+(`gh issue create --repo Kullevi/girdish`) and ask whether it fits; a feature
+the user wants for themselves can always live in their own fork.
+
 ---
 
 ## Commands
