@@ -659,8 +659,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int)
     p.add_argument("--local", action="store_true",
                    help="this computer itself, polled without SSH; shown, never picked for work")
-    p.add_argument("--watch-only", action="store_true",
-                   help="shown on the dashboard and in status, never picked for work")
+    p.add_argument("--watch-only", action=argparse.BooleanOptionalAction,
+                   help="shown on the dashboard and in status, never picked for work; "
+                        "kept when the machine is added again without it, "
+                        "--no-watch-only makes it a spare machine again")
 
     p = sub.add_parser("remove", help="remove a spare machine")
     p.add_argument("name")
@@ -689,14 +691,17 @@ def main(argv: list[str] | None = None) -> int:
                           "with an address"})
             return 1
         key = Path(args.key).expanduser().resolve().as_posix() if args.key else None
+        config = load_config()
+        # Adding a machine again keeps it watch-only unless --no-watch-only says otherwise.
+        before = next((m for m in config["machines"] if m["name"] == args.name), {})
+        watch_only = args.watch_only if args.watch_only is not None else before.get("watch_only")
         machine = {k: v for k, v in {"name": args.name, "address": args.address, "user": args.user,
                                      "key": key, "port": args.port, "local": args.local or None,
-                                     "watch_only": (args.watch_only and not args.local) or None}.items()
+                                     "watch_only": (watch_only and not args.local) or None}.items()
                    if v is not None}
         result = probe(machine)
         if result.get("family") == "windows":
             machine["os"] = "windows"
-        config = load_config()
         config["machines"] = [m for m in config["machines"] if m["name"] != args.name] + [machine]
         save_config(config)
         if result["online"]:

@@ -314,10 +314,11 @@ that the machine answers and works out which system it runs. Then run
 **This computer, and machines only to watch (optional, ask the user).** To see
 the main machine on the dashboard too, add it with `girdish add NAME --local`:
 it is polled directly, without SSH. A machine added with
-`girdish add NAME USER@ADDRESS --watch-only` is polled over SSH as usual. Both
-are shown in `status` and on the dashboard, and `pick` never hands them out for
-work: the point of the main machine is to be relieved, and a watched machine
-may be one the user works on.
+`girdish add NAME USER@ADDRESS --watch-only` is polled over SSH as usual; it
+stays watch-only when it is added again, and `--no-watch-only` makes it a spare
+machine again. Both are shown in `status` and on the dashboard, and `pick`
+never hands them out for work: the point of the main machine is to be relieved,
+and a watched machine may be one the user works on.
 
 ### 5. Prepare the machines for the user's work (Agent)
 
@@ -533,7 +534,7 @@ the user wants for themselves can always live in their own fork.
 |---|---|
 | `status [--fresh]` | Every machine's state as JSON. Answers are cached for 10 seconds. |
 | `pick [--cores N] [--mem-gb M] [--fresh]` | The machine with the most idle cores that has room, with the `ssh` command to reach it. `machine` is `null` when nothing fits. |
-| `add NAME ADDRESS [--user U] [--key PATH] [--port P] [--watch-only]` | Add or update a machine and check that it answers. `--watch-only`: shown, never picked for work. |
+| `add NAME ADDRESS [--user U] [--key PATH] [--port P] [--watch-only \| --no-watch-only]` | Add or update a machine and check that it answers. `--watch-only`: shown, never picked for work; kept when the machine is added again, until `--no-watch-only`. |
 | `add NAME --local` | Add this computer itself, polled without SSH. Shown, never picked for work. |
 | `remove NAME` | Remove a machine. |
 | `limits [--max-load-per-core X] [--min-free-mem-gb Y] [--min-free-disk-gb Z]` | When a machine counts as having room. Default: load per core below 0.75, at least 1 GB free memory and 2 GB free disk. |

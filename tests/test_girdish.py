@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -186,6 +187,15 @@ class AddCommand(unittest.TestCase):
     def test_local_needs_no_address(self):
         self.assertEqual(self.run_add("me", "--local"), 0)
         self.assertEqual(girdish.load_config()["machines"], [{"name": "me", "local": True}])
+
+    def test_adding_again_keeps_watch_only(self):
+        with unittest.mock.patch.object(girdish, "probe", return_value={"online": True, "os": "Linux"}):
+            self.assertEqual(self.run_add("w", "host", "--watch-only"), 0)
+            self.assertEqual(self.run_add("w", "host", "--port", "2222"), 0)
+            self.assertEqual(girdish.load_config()["machines"],
+                             [{"name": "w", "address": "host", "port": 2222, "watch_only": True}])
+            self.assertEqual(self.run_add("w", "host", "--no-watch-only"), 0)
+            self.assertEqual(girdish.load_config()["machines"], [{"name": "w", "address": "host"}])
 
     def test_address_or_local_not_both(self):
         self.assertEqual(self.run_add("me"), 1)
