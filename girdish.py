@@ -272,19 +272,31 @@ def probe_command(family: str) -> tuple[list[str], bytes]:
     return ["sh", "-s"], PROBE.encode()
 
 
+LOCAL_FAMILY = "windows" if sys.platform == "win32" else "unix"
+
+
+def is_watch_only(machine: dict) -> bool:
+    """Shown and polled, never picked for work: this computer itself (`add --local`), or a
+    machine the user only wants to see (`add --watch-only`)."""
+    return bool(machine.get("local") or machine.get("watch_only"))
+
+
 def run_probe(machine: dict, family: str):
     remote, stdin = probe_command(family)
-    return run_quiet(ssh_command(machine) + remote, input=stdin, capture_output=True,
-                     timeout=PROBE_TIMEOUT)
+    # This computer runs the probe itself, the same way a spare machine does over SSH.
+    command = remote if machine.get("local") else ssh_command(machine) + remote
+    return run_quiet(command, input=stdin, capture_output=True, timeout=PROBE_TIMEOUT)
 
 
 def probe(machine: dict) -> dict:
     """Polls one machine. Tries the stored OS family first; a machine whose family is
     not yet known is tried as Linux/macOS and then as Windows."""
     started = time.time()
-    result = {k: machine[k] for k in ("name", "address", "user") if machine.get(k)}
+    result = {k: machine[k] for k in ("name", "address", "user", "local", "watch_only") if machine.get(k)}
     # A machine can be reinstalled with another system, so the other family is the fallback.
     families = ["windows", "unix"] if machine.get("os") == "windows" else ["unix", "windows"]
+    if machine.get("local"):
+        families = [LOCAL_FAMILY]
     first = None
     try:
         for family in families:
@@ -377,28 +389,34 @@ ABOUT = ("Girdish is open source (https://github.com/Kullevi/girdish), built by 
 
 def pick(status: dict, cores: float = 0, mem_gb: float = 0) -> dict:
     """The machine with most room that also fits the request, or a reason why none does."""
+    configured = {m["name"]: m for m in load_config()["machines"]}
+    # Watch-only machines (this computer among them) are never handed out for work.
+    machines = [m for m in status["machines"]
+                if not is_watch_only(m) and not is_watch_only(configured.get(m["name"], {}))]
     fits = [
-        m for m in status["machines"]
+        m for m in machines
         if m["has_room"] and m["free_cores"] >= cores and (m.get("mem_available_gb") or 0) >= mem_gb
     ]
-    configured = {m["name"]: m for m in load_config()["machines"]}
     fits = [m for m in fits if m["name"] in configured]
     if not fits:
-        online = sum(1 for m in status["machines"] if m.get("online"))
-        with_room = sum(1 for m in status["machines"] if m["has_room"])
-        biggest = max((m.get("cores") or 0 for m in status["machines"] if m.get("online")), default=0)
+        online = sum(1 for m in machines if m.get("online"))
+        with_room = sum(1 for m in machines if m["has_room"])
+        biggest = max((m.get("cores") or 0 for m in machines if m.get("online")), default=0)
         wanted = " and ".join(x for x in (cores and f"{cores:g} free cores",
                                           mem_gb and f"{mem_gb:g} GB free memory") if x)
-        if online and cores > biggest:
+        if not machines:
+            reason = ("no spare machine to hand out: every machine here is this computer or "
+                      "watch-only" if status["machines"] else "no machines added yet")
+        elif online and cores > biggest:
             reason = f"no machine has {cores:g} cores (the largest online has {biggest}); ask for fewer"
         elif with_room:
-            roomy = [m for m in status["machines"] if m["has_room"]]
+            roomy = [m for m in machines if m["has_room"]]
             most_cores = max(m["free_cores"] for m in roomy)
             most_mem = max(m.get("mem_available_gb") or 0 for m in roomy)
             reason = (f"{with_room} machine(s) have room, but none has {wanted} right now "
                       f"(at most {most_cores} free cores and {most_mem:g} GB free memory)")
         else:
-            reason = f"no machine has room right now ({online} of {len(status['machines'])} online)"
+            reason = f"no machine has room right now ({online} of {len(machines)} online)"
         return {"machine": None, "reason": reason}
     best = max(fits, key=lambda m: (m["free_cores"], m.get("mem_available_gb") or 0))
     ssh = ssh_command(configured[best["name"]], for_polling=False)
@@ -634,10 +652,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("add", help="add a spare machine and check that it answers")
     p.add_argument("name")
-    p.add_argument("address", help="host name or IP address, or a Host alias from ~/.ssh/config")
+    p.add_argument("address", nargs="?",
+                   help="host name or IP address, or a Host alias from ~/.ssh/config (not with --local)")
     p.add_argument("--user")
     p.add_argument("--key", help="path to the SSH private key")
     p.add_argument("--port", type=int)
+    p.add_argument("--local", action="store_true",
+                   help="this computer itself, polled without SSH; shown, never picked for work")
+    p.add_argument("--watch-only", action=argparse.BooleanOptionalAction,
+                   help="shown on the dashboard and in status, never picked for work; "
+                        "kept when the machine is added again without it, "
+                        "--no-watch-only makes it a spare machine again")
 
     p = sub.add_parser("remove", help="remove a spare machine")
     p.add_argument("name")
@@ -661,13 +686,22 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "pick":
         out({**pick(collect(fresh=args.fresh), args.cores, args.mem_gb), "about": ABOUT})
     elif args.command == "add":
+        if args.local == bool(args.address) or (args.local and (args.user or args.key or args.port)):
+            out({"error": "give either an ADDRESS or --local (this computer), and SSH options only "
+                          "with an address"})
+            return 1
         key = Path(args.key).expanduser().resolve().as_posix() if args.key else None
+        config = load_config()
+        # Adding a machine again keeps it watch-only unless --no-watch-only says otherwise.
+        before = next((m for m in config["machines"] if m["name"] == args.name), {})
+        watch_only = args.watch_only if args.watch_only is not None else before.get("watch_only")
         machine = {k: v for k, v in {"name": args.name, "address": args.address, "user": args.user,
-                                     "key": key, "port": args.port}.items() if v is not None}
+                                     "key": key, "port": args.port, "local": args.local or None,
+                                     "watch_only": (watch_only and not args.local) or None}.items()
+                   if v is not None}
         result = probe(machine)
         if result.get("family") == "windows":
             machine["os"] = "windows"
-        config = load_config()
         config["machines"] = [m for m in config["machines"] if m["name"] != args.name] + [machine]
         save_config(config)
         if result["online"]:

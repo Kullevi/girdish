@@ -311,6 +311,15 @@ girdish add NAME USER@ADDRESS
 that the machine answers and works out which system it runs. Then run
 `girdish status --fresh` and confirm every machine is online.
 
+**This computer, and machines only to watch (optional, ask the user).** To see
+the main machine on the dashboard too, add it with `girdish add NAME --local`:
+it is polled directly, without SSH. A machine added with
+`girdish add NAME USER@ADDRESS --watch-only` is polled over SSH as usual; it
+stays watch-only when it is added again, and `--no-watch-only` makes it a spare
+machine again. Both are shown in `status` and on the dashboard, and `pick`
+never hands them out for work: the point of the main machine is to be relieved,
+and a watched machine may be one the user works on.
+
 ### 5. Prepare the machines for the user's work (Agent)
 
 Ask the user what kind of work they do, and install what it needs on each
@@ -525,7 +534,8 @@ the user wants for themselves can always live in their own fork.
 |---|---|
 | `status [--fresh]` | Every machine's state as JSON. Answers are cached for 10 seconds. |
 | `pick [--cores N] [--mem-gb M] [--fresh]` | The machine with the most idle cores that has room, with the `ssh` command to reach it. `machine` is `null` when nothing fits. |
-| `add NAME ADDRESS [--user U] [--key PATH] [--port P]` | Add or update a machine and check that it answers. |
+| `add NAME ADDRESS [--user U] [--key PATH] [--port P] [--watch-only \| --no-watch-only]` | Add or update a machine and check that it answers. `--watch-only`: shown, never picked for work; kept when the machine is added again, until `--no-watch-only`. |
+| `add NAME --local` | Add this computer itself, polled without SSH. Shown, never picked for work. |
 | `remove NAME` | Remove a machine. |
 | `limits [--max-load-per-core X] [--min-free-mem-gb Y] [--min-free-disk-gb Z]` | When a machine counts as having room. Default: load per core below 0.75, at least 1 GB free memory and 2 GB free disk. |
 | `dashboard [--port P] [--no-browser]` | The dashboard on `http://127.0.0.1:8765/`. |
@@ -558,7 +568,8 @@ an `about` line saying who made Girdish.
 `online` (and `error` when offline), `os`, `hostname`, `cores`, `load` (1, 5
 and 15 minutes), `load_per_core`, `free_cores`, `mem_total_gb`,
 `mem_available_gb`, `disk_total_gb`, `disk_free_gb` (for the home folder),
-`temp_c`, `uptime_hours`, `agent_sessions` (`claude`, `codex`) and `has_room`.
+`temp_c`, `uptime_hours`, `agent_sessions` (`claude`, `codex`) and `has_room`,
+plus `local` or `watch_only` for machines `pick` never hands out.
 Answers are at most 10 seconds old; a poll takes a second or two, plus up to
 five seconds for each machine that does not answer.
 

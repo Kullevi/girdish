@@ -139,6 +139,7 @@ const clock = t => t ? new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit'
 const tone = v => v >= 90 ? 'var(--red)' : v >= 70 ? 'var(--amber)' : 'var(--green)';
 const uptime = h => h == null ? '–' : h >= 48 ? `${fmt(h / 24)} <small>days</small>` : `${fmt(h)} <small>h</small>`;
 const osName = os => ({ Darwin: 'macOS' })[os] || os || '';
+const watchOnly = m => m.local || m.watch_only;
 
 // ?shot=1 is the copy the server draws for the Screenshot button; ?public=1 hides names there.
 const query = new URLSearchParams(location.search);
@@ -196,7 +197,10 @@ function machineCard(m, i, limits, at) {
   const lowMem = (m.mem_available_gb || 0) < limits.min_free_mem_gb;
   const lowDisk = m.disk_free_gb != null && m.disk_free_gb < limits.min_free_disk_gb;
   const why = busy ? 'Busy' : lowMem ? 'Low memory' : lowDisk ? 'Low disk' : 'Busy';
-  const pill = m.has_room ? '<span class="pill green">Room</span>' : `<span class="pill amber">${why}</span>`;
+  // Watch-only machines (this computer among them) never get work, so room is not their news.
+  const pill = m.local ? '<span class="pill grey">This computer</span>'
+    : m.watch_only ? '<span class="pill grey">Watch only</span>'
+    : m.has_room ? '<span class="pill green">Room</span>' : `<span class="pill amber">${why}</span>`;
   const agents = (m.agent_sessions?.claude || 0) + (m.agent_sessions?.codex || 0);
   const facts = [
     fact('Load', m.load ? `${fmt(m.load[0], 1)} <small>/ ${m.cores} cores</small>` : '–', busy ? 'bad' : ''),
@@ -231,8 +235,8 @@ function summary(status) {
     <div class="kpi"><div class="label">Unused RAM</div><div class="value num">${fmt(unused)}<small>of ${fmt(ram)} GB</small></div><div class="bar"><i style="width:${ram ? 100 - unusedPct : 0}%;background:${tone(100 - unusedPct)}"></i></div><div class="sub num">${fmt(unusedPct)} % free</div></div>
     <div class="kpi"><div class="label">CPU in use</div><div class="value num">${fmt(cpuPct)} %<small>of ${cores} threads</small></div><div class="bar"><i style="width:${cpuPct}%;background:${tone(cpuPct)}"></i></div><div class="sub num">${fmt(busy, 1)} threads busy</div></div>
     <div class="kpi"><div class="label">Agents working</div><div class="value num">${claude + codex}</div><div class="sub">${mix}</div></div>
-    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub">${ms.filter(m => m.has_room).length} with room</div></div>`;
-  const room = ms.map((m, i) => [m, i]).filter(([m]) => m.has_room);
+    <div class="kpi"><div class="label">Machines up</div><div class="value num">${up.length}<small>of ${ms.length}</small></div><div class="sub">${ms.filter(m => m.has_room && !watchOnly(m)).length} with room</div></div>`;
+  const room = ms.map((m, i) => [m, i]).filter(([m]) => m.has_room && !watchOnly(m));
   $('room').innerHTML = !ms.length ? '<div class="empty">No machines yet. Add one with <code>girdish add NAME ADDRESS</code>.</div>'
     : room.length ? room.map(([m, i]) => `<span class="chip"><span class="dot green"></span><span class="name">${esc(label(m, i))}</span><span class="meta">${fmt(m.free_cores)} cores · ${fmt(m.mem_available_gb, 1)} GB</span></span>`).join('')
     : '<div class="empty">No machine has room right now</div>';
