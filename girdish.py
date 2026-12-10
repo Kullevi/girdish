@@ -14,6 +14,7 @@ import concurrent.futures
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -85,6 +86,21 @@ else
   echo "uptime_s=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)"
   t=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1)
   [ -n "$t" ] && echo "temp_c=$(( t / 1000 ))"
+fi
+# The graphics card, if one can be read without root: Apple silicon through ioreg, Nvidia
+# through nvidia-smi, AMD through sysfs. The answers are sent as they are and read in
+# parse_gpu, so an odd one cannot stop the probe, nor can an nvidia-smi that hangs.
+if [ "$os" = "Darwin" ]; then
+  ioreg -r -d 1 -w 0 -c IOAccelerator 2>/dev/null |
+    grep -E '"(model|PerformanceStatistics)" = ' | sed 's/^ */gpu_apple=/'
+else
+  timeout -s KILL 5 nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu \
+    --format=csv,noheader,nounits 2>/dev/null | sed 's/^/gpu_nvidia=/'
+  for d in /sys/class/drm/card[0-9]*/device; do
+    [ -r "$d/gpu_busy_percent" ] || continue
+    grep -s . "$d/gpu_busy_percent" "$d/mem_info_vram_used" "$d/mem_info_vram_total" \
+      "$d"/hwmon/hwmon*/temp1_input | sed 's/^/gpu_amd=/'
+  done
 fi
 echo "login_shell=${SHELL##*/}"
 # The home folder, where agents put their work (sh -s starts there).
@@ -206,6 +222,52 @@ def read_cache(config: dict) -> dict | None:
 
 # ---------- probing ----------
 
+def parse_gpu(text: str) -> dict | None:
+    """The first graphics card in a probe's answer, with what the card reports, or None."""
+    nvidia, amd, apple = [], {}, ""
+    for line in text.splitlines():
+        source, _, answer = line.strip().partition("=")
+        if source == "gpu_nvidia":
+            fields = [f.strip() for f in answer.split(",")]
+            if len(fields) == 5:  # anything else is an error message
+                nvidia.append(fields)
+        elif source == "gpu_amd":  # /sys/class/drm/card0/device/FILE:VALUE
+            path, _, value = answer.rpartition(":")
+            card, _, file = path.partition("/device/")
+            amd.setdefault(card, {}).setdefault(file.rpartition("/")[2], value)
+        elif source == "gpu_apple":
+            apple += answer + "\n"
+
+    per_gb, per_degree = 1024 ** 3, 1
+    if nvidia:
+        name, util, used, total, temp = nvidia[0]
+        per_gb = 1024  # nvidia-smi answers in MiB
+    elif amd:
+        card = next(iter(amd.values()))
+        name, util, used, total, temp = ("AMD GPU", *map(card.get, (
+            "gpu_busy_percent", "mem_info_vram_used", "mem_info_vram_total", "temp1_input")))
+        per_degree = 1000
+    else:
+        # Memory is shared with the CPU, so there is no total, and ioreg has no temperature.
+        name, util, used = ((re.findall(pattern, apple) or [None])[0] for pattern in (
+            r'"model" = "([^"]+)"', r'"Device Utilization %"=(\d+)', r'"In use system memory"=(\d+)'))
+        total = temp = None
+    if not name:
+        return None
+
+    def number(value, per=1, digits=None):
+        try:
+            return round(int(value) / per, digits)
+        except (TypeError, ValueError):  # not there, or such as [N/A]
+            return None
+
+    count = len(nvidia) + len(amd)
+    gpu = {"name": name, "util_pct": number(util), "mem_used_gb": number(used, per_gb, 1),
+           "mem_total_gb": number(total, per_gb, 1), "temp_c": number(temp, per_degree),
+           "count": count if count > 1 else None}
+    return {k: v for k, v in gpu.items() if v is not None}
+
+
 def parse_probe(text: str) -> dict:
     raw = {}
     for line in text.splitlines():
@@ -240,6 +302,9 @@ def parse_probe(text: str) -> dict:
             "codex": num("codex_sessions", int) or 0,
         },
     }
+    gpu = parse_gpu(text)
+    if gpu:
+        parsed["gpu"] = gpu
     for key in ("ssh_shell", "login_shell"):
         if raw.get(key):
             parsed[key] = raw[key]

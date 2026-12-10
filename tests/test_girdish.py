@@ -1,5 +1,6 @@
 """Unit tests for probe parsing and the room rule. Run: python -m unittest discover tests"""
 
+import shutil
 import sys
 import unittest
 from pathlib import Path
@@ -46,6 +47,116 @@ class ParseProbe(unittest.TestCase):
         self.assertIsNone(m["mem_total_gb"])
         self.assertIsNone(m["temp_c"])
         self.assertEqual(m["agent_sessions"], {"claude": 0, "codex": 0})
+
+
+# Recorded answers, as the probe sends them. Nvidia: a GTX 1050 Ti on Ubuntu 26.04.
+NVIDIA = "gpu_nvidia=NVIDIA GeForce GTX 1050 Ti, 0, 35, 4096, 28\n"
+# An RX 580, from the recorded sysfs files in the tests of github.com/ilya-zlobintsev/amdgpu-sysfs-rs.
+AMD_FILES = {"gpu_busy_percent": "11\n", "mem_info_vram_used": "536870912\n",
+             "mem_info_vram_total": "4294967296\n", "hwmon/hwmon4/temp1_input": "44000\n"}
+AMD = "".join(f"gpu_amd=/sys/class/drm/card0/device/{file}:{value}" for file, value in AMD_FILES.items())
+AMD_GPU = {"name": "AMD GPU", "util_pct": 11, "mem_used_gb": 0.5, "mem_total_gb": 4.0, "temp_c": 44}
+# ioreg on a MacBook Pro with macOS 27.
+IOREG = """      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=5403836416,\
+"Tiler Utilization %"=8,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=8,\
+"TiledSceneBytes"=589824,"Device Utilization %"=8,"SplitSceneCount"=0,"Allocated PB Size"=167247872,\
+"In use system memory"=1484521472}
+      "model" = "Apple M3 Pro"
+"""
+APPLE = "".join(f"gpu_apple={line.strip()}\n" for line in IOREG.splitlines())
+APPLE_GPU = {"name": "Apple M3 Pro", "util_pct": 8, "mem_used_gb": 1.4}
+
+
+class GraphicsCard(unittest.TestCase):
+    def gpu(self, answer):
+        parsed = girdish.parse_probe(LINUX + answer)
+        self.assertEqual({k: v for k, v in parsed.items() if k != "gpu"}, girdish.parse_probe(LINUX))
+        return parsed.get("gpu")
+
+    def test_recorded_answers(self):
+        self.assertEqual(self.gpu(NVIDIA), {"name": "NVIDIA GeForce GTX 1050 Ti", "util_pct": 0,
+                                            "mem_used_gb": 0.0, "mem_total_gb": 4.0, "temp_c": 28})
+        self.assertEqual(self.gpu(AMD), AMD_GPU)
+        self.assertEqual(self.gpu(APPLE), APPLE_GPU)
+
+    def test_no_card_no_field(self):
+        self.assertNotIn("gpu", girdish.parse_probe(LINUX))
+
+    def test_several_cards_show_the_first_and_the_count(self):
+        self.assertEqual(self.gpu(NVIDIA + NVIDIA.replace("28", "60")), {**self.gpu(NVIDIA), "count": 2})
+        self.assertEqual(self.gpu(AMD + AMD.replace("card0", "card1")), {**AMD_GPU, "count": 2})
+
+    def test_odd_answers(self):
+        # What a card cannot report is left out.
+        self.assertEqual(self.gpu("gpu_nvidia=Quadro, [N/A], [N/A], 2048, [N/A]\n"),
+                         {"name": "Quadro", "mem_total_gb": 2.0})
+        self.assertEqual(self.gpu("gpu_amd=/sys/class/drm/card0/device/gpu_busy_percent:\n"), {"name": "AMD GPU"})
+        self.assertEqual(self.gpu('gpu_apple="model" = "Apple M9"\n'), {"name": "Apple M9"})
+        # An error is not a card. nvidia-smi prints this one on stdout.
+        for answer in ("gpu_nvidia=NVIDIA-SMI has failed because it couldn't communicate with the NVIDIA "
+                       "driver. Make sure that the latest NVIDIA driver is installed and running.\n",
+                       "gpu_nvidia=\n", "gpu_nvidia=nan, inf\n", "gpu_apple={}\n"):
+            self.assertIsNone(self.gpu(answer), answer)
+
+
+@unittest.skipIf(sys.platform == "win32", "the probe is a POSIX shell script")
+class ProbeGraphicsCard(unittest.TestCase):
+    """The probe itself, with stand-ins for the vendors' tools and files."""
+
+    def setUp(self):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.tool("nvidia-smi", "exit 127")
+
+    def tool(self, name, script):
+        path = self.folder / name
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+
+    def run_probe(self, system="Linux"):
+        import os, subprocess
+        self.tool("uname", f'[ "$1" = -s ] && echo {system} || echo host')
+        script = girdish.PROBE.replace("/sys/class/drm", str(self.folder / "drm")).replace("KILL 5", "KILL 1")
+        env = {**os.environ, "PATH": str(self.folder) + os.pathsep + os.environ["PATH"]}
+        out = subprocess.run(["sh", "-s"], input=script.encode(), capture_output=True, env=env, timeout=30)
+        parsed = girdish.parse_probe(out.stdout.decode(errors="replace"))
+        # Whatever the card does, the probe must reach its end, or the machine looks offline.
+        self.assertEqual((out.returncode, parsed["os"]), (0, system), out.stderr)
+        self.assertIsNotNone(parsed["disk_free_gb"])
+        return parsed.get("gpu")
+
+    def amd_card(self, files):
+        for file, value in files.items():
+            path = self.folder / "drm/card0/device" / file
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value)
+
+    def test_no_card(self):
+        self.assertIsNone(self.run_probe())
+
+    def test_amd(self):
+        self.amd_card(AMD_FILES)
+        self.assertEqual(self.run_probe(), AMD_GPU)
+
+    def test_amd_files_that_are_empty_or_missing(self):
+        self.amd_card({"gpu_busy_percent": "11\n", "mem_info_vram_used": "", "mem_info_vram_total": "?\n"})
+        self.assertEqual(self.run_probe(), {"name": "AMD GPU", "util_pct": 11})
+
+    @unittest.skipUnless(sys.platform == "darwin", "needs the macOS commands of the probe")
+    def test_apple(self):
+        self.tool("ioreg", f"cat <<'EOF'\n{IOREG}EOF")
+        self.assertEqual(self.run_probe("Darwin"), APPLE_GPU)
+        self.tool("ioreg", "exit 1")
+        self.assertIsNone(self.run_probe("Darwin"))
+
+    @unittest.skipUnless(shutil.which("timeout"), "macOS has no timeout command")
+    def test_nvidia(self):
+        self.tool("nvidia-smi", f"echo '{NVIDIA.partition('=')[2].strip()}'")
+        self.assertEqual(self.run_probe()["name"], "NVIDIA GeForce GTX 1050 Ti")
+        self.tool("nvidia-smi", "exec sleep 60")
+        self.assertIsNone(self.run_probe())
 
 
 WINDOWS = """os=Windows
