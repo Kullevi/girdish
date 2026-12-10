@@ -186,7 +186,9 @@ class AddCommand(unittest.TestCase):
 
     def test_local_needs_no_address(self):
         self.assertEqual(self.run_add("me", "--local"), 0)
-        self.assertEqual(girdish.load_config()["machines"], [{"name": "me", "local": True}])
+        # The probe is real, so on Windows the saved machine also has "os": "windows".
+        saved = girdish.load_config()["machines"]
+        self.assertEqual([(m["name"], m.get("local")) for m in saved], [("me", True)])
 
     def test_adding_again_keeps_watch_only(self):
         with unittest.mock.patch.object(girdish, "probe", return_value={"online": True, "os": "Linux"}):
