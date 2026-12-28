@@ -400,6 +400,8 @@ open on a machine nobody is logged in to on screen. Tell the user that:
 - **Hide names** hides machine names, host names and error text, and
   **Screenshot** copies a picture of the window, ready to paste into a post or
   a chat (it needs Edge or Chrome);
+- **Dark mode** switches between light and dark; until they choose, the page
+  follows the computer's own setting;
 - they can ask you to "open the Girdish dashboard" again later (running the
   command again just reopens the window if it is already running).
 
