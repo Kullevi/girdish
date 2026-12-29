@@ -630,7 +630,8 @@ def serve_dashboard(port: int | None, open_browser: bool) -> None:
                 except ValueError:
                     self.send_error(400)
                     return
-                page_url = url + "?shot=1" + ("&public=1" if query.get("public") == ["1"] else "")
+                page_url = (url + "?shot=1" + ("&public=1" if query.get("public") == ["1"] else "")
+                            + ("&dark=1" if query.get("dark") == ["1"] else "&dark=0"))
                 with one_shot:
                     body = screenshot(page_url, width, height)
                 if body is None:
