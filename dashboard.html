@@ -49,6 +49,9 @@ body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-syst
 .top { display: flex; align-items: center; gap: 1em; margin-top: .85em; flex: none; }
 .gauges { display: flex; gap: .9em; flex: none; }
 .gauge { --size: min(22cqi, 23cqh); width: var(--size); text-align: center; }
+/* A third gauge for the graphics card: smaller rings so the facts keep their room. */
+.gauges.three { gap: .55em; }
+.gauges.three .gauge { --size: min(14.5cqi, 20cqh); }
 .ring { position: relative; width: var(--size); height: var(--size); }
 .ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%;
   background: conic-gradient(var(--c) calc(var(--v) * 1%), var(--track) 0);
@@ -166,9 +169,16 @@ $('shot').onclick = () => {
   })).catch(e => done(e.message || 'Failed'));
 };
 
-function gauge(label, value, sub) {
+function gauge(label, value, sub, title = '') {
   const v = Math.max(0, Math.min(100, value || 0));
-  return `<div class="gauge"><div class="ring" style="--v:${v};--c:${tone(v)}"><b class="num">${fmt(v)}%</b></div><div class="cap">${label}<span class="num">${sub}</span></div></div>`;
+  return `<div class="gauge"${title ? ` title="${esc(title)}"` : ''}><div class="ring" style="--v:${v};--c:${tone(v)}"><b class="num">${value == null ? '–' : `${fmt(v)}%`}</b></div><div class="cap">${label}<span class="num">${sub}</span></div></div>`;
+}
+// The graphics card's name without the maker's prefix, which says little on a card.
+const gpuName = g => (g.name || '').replace(/^(NVIDIA )?GeForce /, '').replace(/^NVIDIA /, '');
+function gpuSub(g) {
+  if (g.mem_total_gb) return `${fmt(g.mem_used_gb, 1)}/${fmt(g.mem_total_gb)} GB`;
+  if (g.mem_used_gb != null) return `${fmt(g.mem_used_gb, 1)} GB`;  // shared with the CPU (Apple)
+  return g.temp_c != null ? `${g.temp_c} °C` : '';
 }
 const fact = (k, v, cls = '') => `<div class="fact ${cls}"><div class="k">${k}</div><div class="v num">${v}</div></div>`;
 const notes = items => items.length ? `<div class="notes">${items.map(([t, c]) => `<span class="${c || ''}">${esc(t)}</span>`).join('')}</div>` : '';
@@ -189,7 +199,7 @@ function machineCard(m, i, limits, at) {
     return card(`m${i}`, 'offline', head(name, '', '<span class="pill grey">Offline</span>', clock(at)) +
       `<div class="section" style="border:0"><div class="empty">${isPublic ? 'Not reachable' : esc(m.error || 'Not reachable')}</div></div>`);
   }
-  const hw = [isPublic || m.hostname === m.name ? '' : m.hostname, osName(m.os)].filter(Boolean).join(' · ');
+  const hw = [isPublic || m.hostname === m.name ? '' : m.hostname, osName(m.os), m.gpu && gpuName(m.gpu)].filter(Boolean).join(' · ');
   const cpuPct = 100 * (m.load_per_core || 0);
   const memUsed = (m.mem_total_gb || 0) - (m.mem_available_gb || 0), ramPct = m.mem_total_gb ? 100 * memUsed / m.mem_total_gb : 0;
   const busy = m.load_per_core != null && m.load_per_core >= limits.max_load_per_core;
@@ -213,7 +223,7 @@ function machineCard(m, i, limits, at) {
   const cpuSub = m.temp_c != null ? `${m.temp_c} °C` : `${m.cores} cores`;
   return card(`m${i}`, '', `
     ${head(name, hw, pill, clock(at))}
-    <div class="top"><div class="gauges">${gauge('CPU', cpuPct, cpuSub)}${gauge('RAM', ramPct, `${fmt(memUsed, 1)}/${fmt(m.mem_total_gb)} GB`)}</div><div class="facts">${facts}</div></div>
+    <div class="top"><div class="gauges${m.gpu ? ' three' : ''}">${gauge('CPU', cpuPct, cpuSub)}${gauge('RAM', ramPct, `${fmt(memUsed, 1)}/${fmt(m.mem_total_gb)} GB`)}${m.gpu ? gauge('GPU', m.gpu.util_pct, gpuSub(m.gpu), m.gpu.name) : ''}</div><div class="facts">${facts}</div></div>
     <div class="section"><h3>Agents<span>${agents}</span></h3>${agentChips(m)}${notes(n)}</div>`);
 }
 

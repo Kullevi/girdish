@@ -531,7 +531,8 @@ the user wants for themselves can always live in their own fork.
 | `dashboard [--port P] [--no-browser]` | The dashboard on `http://127.0.0.1:8765/`. |
 
 On Windows spare machines, "load" is the current CPU use expressed as busy
-cores, so all machines compare alike. Temperature is not available on Windows.
+cores, so all machines compare alike. Temperature and the graphics card are
+not available on Windows.
 
 ### What the answers contain
 
@@ -559,6 +560,12 @@ an `about` line saying who made Girdish.
 and 15 minutes), `load_per_core`, `free_cores`, `mem_total_gb`,
 `mem_available_gb`, `disk_total_gb`, `disk_free_gb` (for the home folder),
 `temp_c`, `uptime_hours`, `agent_sessions` (`claude`, `codex`) and `has_room`.
+A machine with a graphics card Girdish can read also has `gpu`: its `name`,
+and `util_pct`, `mem_used_gb`, `mem_total_gb` and `temp_c` as far as the card
+reports them (`count` when there is more than one; the rest is the first).
+That is an Nvidia card with its driver (`nvidia-smi`), an AMD card on Linux, or
+Apple silicon, whose memory is shared with the CPU and so has no total. The
+dashboard then shows a GPU gauge next to CPU and RAM.
 Answers are at most 10 seconds old; a poll takes a second or two, plus up to
 five seconds for each machine that does not answer.
 
